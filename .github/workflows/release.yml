@@ -18,7 +18,7 @@ jobs:
           distribution: temurin
           java-version: '25'
       - name: Installer le SDK Android
-        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --channel=3 "platforms;android-37"'
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --channel=3 "platforms;android-37.0"'
       - name: Compiler et tester
         run: bash ./gradlew :app:assembleDebug :app:testDebugUnitTest
 
