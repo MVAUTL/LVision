@@ -12,8 +12,8 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '25'
@@ -35,8 +35,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          version="v2.0.${GITHUB_RUN_NUMBER}"
+          version="v2.1.0-test.${GITHUB_RUN_NUMBER}"
           if gh release view "$version" >/dev/null 2>&1; then
             exit 0
           fi
-          gh release create "$version" --target "$GITHUB_SHA" --generate-notes --title "LVision $version"
+          gh release create "$version" --target "$GITHUB_SHA" --generate-notes --prerelease --title "LVision $version"

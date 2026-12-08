@@ -10,12 +10,10 @@ class VoiceCommandTest {
         assertEquals(VoiceCommand.READ, VoiceCommand.from("Lis le texte, s’il te plaît."))
         assertEquals(VoiceCommand.DESCRIBE, VoiceCommand.from("Décris cet objet !"))
         assertEquals(VoiceCommand.DESCRIBE, VoiceCommand.from("Peux-tu décrire cette action ?"))
-        assertEquals(VoiceCommand.OPEN_ASSISTANT, VoiceCommand.from("Lance Gémini."))
         assertEquals(VoiceCommand.READ, VoiceCommand.from("Lit-moi ce truc"))
         assertEquals(VoiceCommand.READ, VoiceCommand.from("Qu’est-ce qui est écrit ?"))
         assertEquals(VoiceCommand.DESCRIBE, VoiceCommand.from("Il y a quoi devant moi ?"))
         assertEquals(VoiceCommand.DESCRIBE, VoiceCommand.from("Qu’est-ce que tu vois ?"))
-        assertEquals(VoiceCommand.OPEN_ASSISTANT, VoiceCommand.from("Ouvre l’assistant Google"))
     }
 
     @Test
@@ -31,6 +29,10 @@ class VoiceCommandTest {
     fun recognizesGenericFollowUpWithoutAssumingEmail() {
         assertEquals(VoiceCommand.FOLLOW_UP, VoiceCommand.from("D’accord."))
         assertEquals("", VoiceCommand.followUpAfter("D accord"))
+        assertEquals(VoiceCommand.FOLLOW_UP, VoiceCommand.from("OK !"))
+        assertEquals("combien ça coûte ?", VoiceCommand.followUpAfter("OK, combien ça coûte ?"))
+        assertNull(VoiceCommand.followUpAfter("Oklahoma"))
+        assertNull(VoiceCommand.from("Ouvre Gemini"))
         assertEquals("combien ça coûte ?", VoiceCommand.followUpAfter("D’accord, combien ça coûte ?"))
         assertEquals("réponds au mail", VoiceCommand.followUpAfter("D’accord, réponds au mail"))
         assertNull(VoiceCommand.followUpAfter("Je suis d’accord"))

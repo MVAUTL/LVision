@@ -68,6 +68,25 @@ internal class ReadingCoordinator(private val ocr: OcrManager) {
         }
     }
 
+    suspend fun assist(photo: File, credential: ChatGptCredential, request: String): Reading {
+        val raw = try {
+            ocr.recognize(photo)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+        return try {
+            AiVisionService.answerFollowUp(
+                credential, "", request, photo = photo, ocr = raw.orEmpty()
+            ).toReading()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            offline(photo, raw, aiErrorMessage(error))
+        }
+    }
+
     private suspend fun offline(photo: File, raw: String?, warning: String? = null): Reading {
         val advice = withContext(Dispatchers.Default) { ImageQualityAnalyzer.localAdvice(photo) }
         val recognized = raw.orEmpty()
@@ -80,4 +99,14 @@ internal class ReadingCoordinator(private val ocr: OcrManager) {
         val displayed = listOfNotNull(advice, recognized.takeIf(String::isNotEmpty)).joinToString("\n\n")
         return Reading(displayed, spoken, listOfNotNull(warning, status).joinToString(" "))
     }
+}
+
+internal fun FollowUpAnswer.toReading(): Reading {
+    val label = when {
+        webUnavailable -> "Recherche Web indisponible pour ce modèle."
+        searchedWeb -> "Réponse avec recherche Web."
+        else -> "Réponse ChatGPT."
+    }
+    val display = if (sources.isEmpty()) text else text + "\n\nSources Web\n" + sources.joinToString("\n")
+    return Reading(display, text, label)
 }

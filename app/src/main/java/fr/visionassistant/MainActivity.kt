@@ -60,7 +60,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private lateinit var result: TextView
     private lateinit var smart: Button
-    private lateinit var scene: Button
+    private lateinit var mailDraftButton: Button
+    private var mailDraft: String? = null
     private lateinit var offline: Button
     private lateinit var stop: Button
     private lateinit var replay: Button
@@ -88,7 +89,7 @@ class MainActivity : AppCompatActivity() {
     private var takingPhoto = false
     private var captureCancelled = false
     private var speakingResult = false
-    private var listenAfterResult = false
+    private var interruptionRetry: Job? = null
     private var analysis: Job? = null
     private var reading: Reading? = null
     private var cameraReady = false
@@ -170,7 +171,7 @@ class MainActivity : AppCompatActivity() {
         }
         pendingVoiceReading = false
         showAdvanced(true)
-        setStatus("Commande reçue. Appuie sur Lire avec ChatGPT pour prendre et envoyer la photo.")
+        setStatus("Commande reçue. Appuie sur Analyser avec ChatGPT pour prendre et envoyer la photo.")
     }
 
     private fun createScreen() {
@@ -268,8 +269,7 @@ class MainActivity : AppCompatActivity() {
             actionButton(label, primary, callback).also { controls.addView(it, LinearLayout.LayoutParams(-1, -2)) }
 
         heading("Modes")
-        smart = action("Lire avec ChatGPT", primary = true) { requestSmartCapture(false) }
-        scene = action("Décrire avec ChatGPT") { requestSmartCapture(true) }
+        smart = action("Analyser avec ChatGPT", primary = true) { requestSmartCapture() }
         offline = action("Lecture rapide hors ligne") { takePhoto(null) }
         stop = action("Arrêter la lecture") { stopReading() }
         replay = action("Relire le dernier résultat") { speakResult() }
@@ -297,6 +297,7 @@ class MainActivity : AppCompatActivity() {
         }
         controls.addView(advancedStatus, 0)
         heading("Résultat")
+        mailDraftButton = action("Ouvrir le brouillon dans l’application mail") { mailDraft?.let(::openMailDraft) }
         result = TextView(this).apply {
             textSize = 18f
             setTextColor(WHITE)
@@ -411,106 +412,84 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toggleVoiceCommand() {
+        stopInterruptionListening()
         if (listening) {
             finishVoiceCommand()
             setStatus("Écoute annulée.")
         } else if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             == PackageManager.PERMISSION_GRANTED
         ) {
-            startVoiceCommand(followUp = reading != null)
+            startVoiceCommand(followUp = speakingResult)
         } else {
             microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
-    private fun startVoiceCommand(
-        dictateEmail: Boolean = false,
-        followUp: Boolean = false,
-        wakeOnly: Boolean = false
-    ) {
+    private fun startVoiceCommand(followUp: Boolean = false) {
         if (listening || takingPhoto || analysis != null || preparingCapture) return
+        stopInterruptionListening()
         speech.stop()
         speakingResult = false
         listening = true
-        setStatus(when {
-            dictateEmail -> "Dicte le texte de ta réponse."
-            wakeOnly -> "Dis « D’accord » pour continuer."
-            followUp -> "Pose une question sur le résultat ou donne une autre commande."
-            else -> "J’écoute. Une demande de lecture ou de description envoie une photo à ChatGPT."
-        })
+        setStatus(if (followUp) "J’écoute ta question ou ta nouvelle demande."
+            else "J’écoute. Ta commande peut envoyer une photo des lunettes à ChatGPT.")
         updateButtons()
         voiceTimeout = scope.launch {
-            delay(when {
-                dictateEmail -> 45_000L
-                wakeOnly -> 12_000L
-                else -> 15_000L
-            })
+            delay(15_000)
             finishVoiceCommand()
-            if (wakeOnly) setStatus("", showOnCamera = false)
-            else explainVoiceStatus("Temps d’écoute écoulé. Réessaie.")
+            explainVoiceStatus("Temps d’écoute écoulé. Réessaie.")
         }
         voiceCommands.start(onPhrase = { phrase ->
             finishVoiceCommand()
-            if (dictateEmail) {
-                when {
-                    phrase.isNullOrBlank() -> explainVoiceStatus("Je n’ai pas entendu le texte de ta réponse.")
-                    VoiceCommand.from(phrase) == VoiceCommand.STOP -> setStatus("Dictée annulée.")
-                    else -> openMailDraft(phrase)
-                }
+            if (phrase.isNullOrBlank()) {
+                explainVoiceStatus("Je n’ai pas entendu de commande. Réessaie.")
                 return@start
             }
-            val continuation = phrase?.let(VoiceCommand::followUpAfter)
-            if (wakeOnly && continuation == null) {
-                setStatus("", showOnCamera = false)
-                return@start
-            }
-            if (continuation == "") {
-                startVoiceCommand(followUp = true)
-                return@start
-            }
-            val request = continuation ?: phrase
-            when (request?.let(VoiceCommand::from)) {
-                VoiceCommand.READ -> prepareVoiceCapture(describeScene = false)
-                VoiceCommand.DESCRIBE -> prepareVoiceCapture(describeScene = true)
-                VoiceCommand.OPEN_ASSISTANT -> launchAssistant()
-                VoiceCommand.STOP -> stopReading()
-                VoiceCommand.EMAIL_REPLY -> promptEmailReply()
-                VoiceCommand.FOLLOW_UP -> startVoiceCommand(followUp = true)
-                null -> if ((followUp || continuation != null) && !request.isNullOrBlank() && reading != null) {
-                    answerFollowUp(request)
-                } else {
-                    explainVoiceStatus("Commande non reconnue. Dis « Lis le texte », « Décris cet objet » ou « Ouvre l’assistant ».")
-                }
-            }
+            val continuation = VoiceCommand.followUpAfter(phrase)
+            if (continuation == "") startVoiceCommand(followUp = true)
+            else handleVoiceRequest(continuation ?: phrase, followUp || continuation != null)
         }, onError = { message ->
             finishVoiceCommand()
-            if (wakeOnly) setStatus("", showOnCamera = false) else explainVoiceStatus(message)
+            explainVoiceStatus(message)
         })
     }
 
-    private fun answerFollowUp(question: String) {
-        val previous = reading ?: return
-        setStatus("Je vérifie les informations. Une recherche Web peut être utilisée…")
+    private fun handleVoiceRequest(request: String, followUp: Boolean) {
+        val command = VoiceCommand.from(request)
+        when {
+            command == VoiceCommand.STOP -> stopReading()
+            command == VoiceCommand.EMAIL_REPLY -> answerFollowUp(request, draftEmail = true)
+            followUp && reading != null -> answerFollowUp(request)
+            command == VoiceCommand.READ || command == VoiceCommand.DESCRIBE ->
+                requestSmartCapture(request)
+            !cameraReady -> answerFollowUp(request)
+            else -> requestSmartCapture(request)
+        }
+    }
+
+    private fun answerFollowUp(question: String, draftEmail: Boolean = false) {
+        if (analysis != null || preparingCapture || takingPhoto) return
+        val context = reading?.displayedText.orEmpty().take(12_000)
+        mailDraft = null
+        setStatus(if (draftEmail) "Préparation du brouillon…" else "Je vérifie les informations…")
         analysis = scope.launch {
             try {
                 val credential = chatGpt.credential()
                 if (credential == null) {
-                    explainVoiceStatus("Connecte ChatGPT pour poser une question sur le résultat.")
+                    explainVoiceStatus("Connecte ChatGPT pour utiliser l’assistant.")
                     return@launch
                 }
                 val answer = AiVisionService.answerFollowUp(
-                    credential, previous.displayedText.take(12_000), question
+                    credential, context, question, draftEmail = draftEmail
                 )
-                val label = when {
-                    answer.webUnavailable -> "Recherche Web indisponible pour ce modèle."
-                    answer.searchedWeb -> "Réponse avec recherche Web."
-                    else -> "Réponse ChatGPT."
-                }
-                val display = if (answer.sources.isEmpty()) answer.text
-                    else answer.text + "\n\nSources Web\n" + answer.sources.joinToString("\n")
-                reading = Reading(display, answer.text, label)
-                result.text = display
-                speakResult()
+                val prepared = if (draftEmail) {
+                    mailDraft = answer.text
+                    Reading(answer.text, "Voici le brouillon. " + answer.text,
+                        "Brouillon prêt. Ouvre-le dans ton application mail pour vérifier et envoyer.")
+                } else answer.toReading()
+                reading = prepared
+                result.text = prepared.displayedText
+                speakResult(interruptible = true)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -523,17 +502,6 @@ class MainActivity : AppCompatActivity() {
         updateButtons()
     }
 
-    private fun promptEmailReply() {
-        val message = "Dicte ta réponse après cette annonce. Tu vérifieras le destinataire dans ton application mail."
-        setStatus(message)
-        if (!speech.speak(message) {
-                if (foreground.value) startVoiceCommand(dictateEmail = true)
-            }
-        ) {
-            startVoiceCommand(dictateEmail = true)
-        }
-    }
-
     private fun openMailDraft(body: String) {
         val address = android.net.Uri.parse(
             "mailto:?body=" + android.net.Uri.encode(body.trim())
@@ -544,7 +512,7 @@ class MainActivity : AppCompatActivity() {
         } catch (_: android.content.ActivityNotFoundException) {
             result.text = body
             showAdvanced(true)
-            explainVoiceStatus("Aucune application mail disponible. Le texte dicté est affiché dans Résultat.")
+            explainVoiceStatus("Aucune application mail disponible. Le brouillon est affiché dans Résultat.")
         }
     }
 
@@ -557,51 +525,32 @@ class MainActivity : AppCompatActivity() {
         updateButtons()
     }
 
-    private fun prepareVoiceCapture(describeScene: Boolean) {
-        if (cameraReady) {
-            setStatus(if (describeScene) "Préparation de la description…" else "Préparation de la lecture…")
-            requestSmartCapture(describeScene, fromVoice = true)
-        } else {
-            explainVoiceStatus("La caméra n’est pas prête. Autorise-la si nécessaire, puis réessaie.")
-        }
-    }
-
     private fun explainVoiceStatus(message: String) {
         setStatus(message)
         val accessibility = getSystemService(android.view.accessibility.AccessibilityManager::class.java)
         if (accessibility?.isTouchExplorationEnabled != true) speech.speak(message) { }
     }
 
-    private fun launchAssistant() {
-        try {
-            setStatus("Ouverture de l’assistant…")
-            startActivity(Intent(Intent.ACTION_VOICE_COMMAND).setPackage("com.google.android.googlequicksearchbox"))
-        } catch (_: android.content.ActivityNotFoundException) {
-            explainVoiceStatus("Aucun assistant Android compatible n’est configuré.")
-        }
-    }
-
-    private fun requestSmartCapture(describeScene: Boolean, fromVoice: Boolean = false) {
+    private fun requestSmartCapture(request: String = "") {
         if (takingPhoto || analysis != null || listening || preparingCapture) return
+        if (!cameraReady) {
+            explainVoiceStatus("La caméra des lunettes n’est pas encore prête. Réessaie dans un instant.")
+            return
+        }
         showAdvanced(false)
+        stopInterruptionListening()
         setStatus("Préparation de la capture…")
         capturePreparation = scope.launch {
             try {
                 val credential = chatGpt.credential()
                 if (!foreground.value || !cameraReady || isFinishing) return@launch
-                if (credential == null) {
-                    showAdvanced(true)
-                    setStatus("Connecte ChatGPT pour utiliser ce mode.")
-                    showChatGptSettings()
-                    return@launch
-                }
-                takePhoto(credential.token, credential.model, describeScene)
+                takePhoto(credential, request)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 val message = if (error is AiRequestException) aiErrorMessage(error)
                     else "Connexion ChatGPT indisponible. Réessaie ou choisis la lecture hors ligne."
-                if (fromVoice) explainVoiceStatus(message) else setStatus(message)
+                explainVoiceStatus(message)
             } finally {
                 capturePreparation = null
                 updateButtons()
@@ -747,7 +696,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun takePhoto(
-        key: String?, chatModel: String? = null, describeScene: Boolean = false
+        credential: ChatGptCredential?, request: String = ""
     ) {
         val fromGlasses = useGlasses
         val imageCapture = if (fromGlasses) null else capture ?: return
@@ -765,10 +714,10 @@ class MainActivity : AppCompatActivity() {
         speakingResult = false
         result.text = ""
         captureCancelled = false
-        listenAfterResult = key != null
+        mailDraft = null
         takingPhoto = true
         setStatus("Capture en cours…")
-        if (key != null) speech.speak("Je prends la photo.") { }
+        if (credential != null) speech.speak("Je prends la photo.") { }
         updateButtons()
         fun completePhoto() {
             takingPhoto = false
@@ -777,7 +726,7 @@ class MainActivity : AppCompatActivity() {
                 if (!isDestroyed) updateButtons()
                 return
             }
-            analyze(photo, key, chatModel, describeScene)
+            analyze(photo, credential, request)
         }
 
         fun failPhoto() {
@@ -786,7 +735,7 @@ class MainActivity : AppCompatActivity() {
             if (isDestroyed) return
             if (!captureCancelled) {
                 setStatus("Impossible de prendre la photo. Réessaie.")
-                if (describeScene) speech.speak(status.text.toString()) { }
+                if (credential != null) speech.speak(status.text.toString()) { }
             }
             updateButtons()
         }
@@ -817,35 +766,35 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun analyze(photo: File, key: String?, chatModel: String?, describeScene: Boolean) {
-        setStatus(if (describeScene) "Description de la scène en cours…" else "Reconnaissance locale en cours…")
+    private fun analyze(photo: File, credential: ChatGptCredential?, request: String) {
+        setStatus(if (credential != null) "Analyse ChatGPT en cours…" else "Reconnaissance locale en cours…")
         val generation = photoGeneration
         analysis = scope.launch {
             val photoPreview = launch { displayPhoto(photo, generation) }
-            val announcements = if (key != null) launch {
+            val announcements = if (credential != null) launch {
                 delay(1_500)
-                speech.speak(if (describeScene) "J’analyse l’image." else "J’analyse le texte.") { }
+                speech.speak("J’analyse l’image.") { }
                 delay(8_000)
                 speech.speak("L’analyse est toujours en cours.") { }
                 delay(15_000)
                 speech.speak("La réponse prend un peu plus de temps.") { }
             } else null
             try {
-                val prepared = if (describeScene) {
-                    coordinator.describeScene(photo, requireNotNull(key), chatModel)
+                val prepared = if (credential != null) {
+                    coordinator.assist(photo, credential, request)
                 } else {
-                    coordinator.read(photo, key, chatModel) { setStatus("Analyse ChatGPT en cours…") }
+                    coordinator.read(photo, null, null) { }
                 }
                 announcements?.cancel()
                 photoPreview.join()
                 reading = prepared
                 result.text = prepared.displayedText
-                speakResult()
+                speakResult(interruptible = credential != null)
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
                 setStatus("Impossible de traiter la photo. Réessaie.")
-                if (describeScene) speech.speak(status.text.toString()) { }
+                if (credential != null) speech.speak(status.text.toString()) { }
                 showLivePreview()
             } finally {
                 announcements?.cancel()
@@ -856,24 +805,64 @@ class MainActivity : AppCompatActivity() {
         updateButtons()
     }
 
-    private fun speakResult() {
+    private fun speakResult(interruptible: Boolean = true) {
         val prepared = reading ?: return
+        stopInterruptionListening()
         showLivePreview()
         setStatus(prepared.status + " Lecture en cours…")
-        val reopenMicrophone = listenAfterResult
-        listenAfterResult = false
         speakingResult = speech.speak(prepared.spokenText) { success ->
             speakingResult = false
-            setStatus(prepared.status + if (success) " Lecture terminée." else " Lecture impossible.", showOnCamera = !success)
+            stopInterruptionListening()
+            setStatus(prepared.status + if (success) " Lecture terminée." else " Lecture impossible.",
+                showOnCamera = !success)
             updateButtons()
-            if (success && reopenMicrophone && foreground.value &&
-                ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-            ) startVoiceCommand(wakeOnly = true)
         }
         if (!speakingResult) {
             setStatus(prepared.status + " Synthèse vocale française indisponible.")
+        } else if (interruptible) {
+            listenForInterruption()
         }
         updateButtons()
+    }
+
+    private fun listenForInterruption() {
+        if (!speakingResult || !foreground.value || listening ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) return
+        fun retry() {
+            interruptionRetry = scope.launch {
+                delay(300)
+                listenForInterruption()
+            }
+        }
+        voiceCommands.start(
+            onPhrase = { phrase -> if (phrase == null || !interruptResult(phrase)) retry() },
+            onError = { },
+            onSilence = ::retry,
+            onPartial = { if (VoiceCommand.from(it) == VoiceCommand.STOP) interruptResult(it) }
+        )
+    }
+
+    private fun interruptResult(phrase: String): Boolean {
+        if (!speakingResult) return false
+        if (VoiceCommand.from(phrase) == VoiceCommand.STOP) {
+            stopReading()
+            return true
+        }
+        val followUp = VoiceCommand.followUpAfter(phrase) ?: return false
+        stopInterruptionListening()
+        speech.stop()
+        speakingResult = false
+        if (followUp.isEmpty()) startVoiceCommand(followUp = true)
+        else handleVoiceRequest(followUp, followUp = true)
+        updateButtons()
+        return true
+    }
+
+    private fun stopInterruptionListening() {
+        interruptionRetry?.cancel()
+        interruptionRetry = null
+        if (!listening) voiceCommands.stop()
     }
 
     private fun hasPendingAction(): Boolean =
@@ -882,7 +871,8 @@ class MainActivity : AppCompatActivity() {
     private fun stopReading() {
         val cancelled = hasPendingAction()
         if (takingPhoto) captureCancelled = true
-        listenAfterResult = false
+        finishVoiceCommand()
+        stopInterruptionListening()
         capturePreparation?.cancel()
         analysis?.cancel()
         speech.stop()
@@ -896,23 +886,22 @@ class MainActivity : AppCompatActivity() {
         val idle = !takingPhoto && analysis == null && !listening && !preparingCapture
         val pending = hasPendingAction()
         val canStop = pending || speakingResult
-        voiceButton.isEnabled = idle || listening
+        voiceButton.isEnabled = idle || listening || speakingResult
         voiceButton.text = when {
             listening -> "Annuler l’écoute"
             speakingResult -> "Interrompre et parler"
-            reading != null -> "Parler du résultat"
             else -> "Commande vocale"
         }
         voiceButton.contentDescription = when {
             listening -> "Annuler l’écoute"
             speakingResult -> "Interrompre la lecture et parler"
-            reading != null -> "Parler du résultat ou donner une autre commande"
-            else -> "Commande vocale. Une demande de lecture ou de description envoie une photo à ChatGPT."
+            else -> "Commande vocale. Une demande peut envoyer une photo des lunettes à ChatGPT."
         }
         cancelAction.visibility = if (canStop) View.VISIBLE else View.GONE
         cancelAction.text = if (pending) "Annuler l’action" else "Arrêter la lecture"
         smart.isEnabled = cameraReady && idle
-        scene.isEnabled = cameraReady && idle
+        mailDraftButton.visibility = if (mailDraft == null) View.GONE else View.VISIBLE
+        mailDraftButton.isEnabled = idle
         offline.isEnabled = cameraReady && idle
         connectionButton.isEnabled = idle
         replay.isEnabled = idle && reading != null
@@ -937,6 +926,7 @@ class MainActivity : AppCompatActivity() {
             setStatus("Écoute arrêtée.")
         }
         foreground.value = false
+        stopInterruptionListening()
         super.onPause()
     }
 

@@ -10,7 +10,12 @@ import android.speech.SpeechRecognizer
 internal class VoiceCommandListener(private val context: Context) {
     private var recognizer: SpeechRecognizer? = null
 
-    fun start(onPhrase: (String?) -> Unit, onError: (String) -> Unit) {
+    fun start(
+        onPhrase: (String?) -> Unit,
+        onError: (String) -> Unit,
+        onSilence: (() -> Unit)? = null,
+        onPartial: ((String) -> Unit)? = null
+    ) {
         stop()
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             onError("La reconnaissance vocale Android est indisponible.")
@@ -32,6 +37,12 @@ internal class VoiceCommandListener(private val context: Context) {
                 override fun onError(error: Int) {
                     if (recognizer !== session) return
                     stop()
+                    if (onSilence != null && (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                    ) {
+                        onSilence()
+                        return
+                    }
                     onError(when (error) {
                         SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
                             "Je n’ai pas entendu de commande. Réessaie."
@@ -48,13 +59,18 @@ internal class VoiceCommandListener(private val context: Context) {
                 override fun onRmsChanged(rmsdB: Float) = Unit
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
                 override fun onEndOfSpeech() = Unit
-                override fun onPartialResults(partialResults: Bundle?) = Unit
+                override fun onPartialResults(partialResults: Bundle?) {
+                    if (recognizer !== session) return
+                    partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()?.let { onPartial?.invoke(it) }
+                }
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
             })
             session.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fr-FR")
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, onPartial != null)
             })
         } catch (_: RuntimeException) {
             stop()
