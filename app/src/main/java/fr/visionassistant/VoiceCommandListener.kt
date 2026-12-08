@@ -2,6 +2,7 @@ package fr.visionassistant
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -14,16 +15,24 @@ internal class VoiceCommandListener(private val context: Context) {
         onPhrase: (String?) -> Unit,
         onError: (String) -> Unit,
         onSilence: (() -> Unit)? = null,
-        onPartial: ((String) -> Unit)? = null
+        onPartial: ((String) -> Unit)? = null,
+        onMicrophoneBusy: (() -> Unit)? = null,
+        preferOnDevice: Boolean = true
     ) {
         stop()
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+        val useOnDevice = preferOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        if (!useOnDevice && !SpeechRecognizer.isRecognitionAvailable(context)) {
             onError("La reconnaissance vocale Android est indisponible.")
             return
         }
 
         try {
-            val session = SpeechRecognizer.createSpeechRecognizer(context)
+            val session = if (useOnDevice) {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(context)
+            }
             recognizer = session
             session.setRecognitionListener(object : RecognitionListener {
                 override fun onResults(results: Bundle?) {
@@ -37,6 +46,20 @@ internal class VoiceCommandListener(private val context: Context) {
                 override fun onError(error: Int) {
                     if (recognizer !== session) return
                     stop()
+                    if (useOnDevice && (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                        error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
+                        error == SpeechRecognizer.ERROR_CLIENT)
+                    ) {
+                        start(onPhrase, onError, onSilence, onPartial, onMicrophoneBusy, preferOnDevice = false)
+                        return
+                    }
+                    if (onMicrophoneBusy != null && (error == SpeechRecognizer.ERROR_AUDIO ||
+                        error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                        error == SpeechRecognizer.ERROR_CLIENT)
+                    ) {
+                        onMicrophoneBusy()
+                        return
+                    }
                     if (onSilence != null && (error == SpeechRecognizer.ERROR_NO_MATCH ||
                         error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
                     ) {
@@ -48,6 +71,8 @@ internal class VoiceCommandListener(private val context: Context) {
                             "Je n’ai pas entendu de commande. Réessaie."
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
                             "Autorise le microphone pour la commande vocale."
+                        SpeechRecognizer.ERROR_AUDIO, SpeechRecognizer.ERROR_RECOGNIZER_BUSY ->
+                            "Le micro est occupé. Réessaie dans un instant."
                         SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
                             "La reconnaissance vocale est indisponible sur ce réseau."
                         else -> "Le microphone ou la reconnaissance vocale est indisponible. Réessaie."
@@ -81,6 +106,7 @@ internal class VoiceCommandListener(private val context: Context) {
     fun stop() {
         val session = recognizer ?: return
         recognizer = null
+        session.cancel()
         session.destroy()
     }
 }

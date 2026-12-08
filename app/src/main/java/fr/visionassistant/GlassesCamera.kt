@@ -3,7 +3,10 @@ package fr.visionassistant
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.os.Build
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -29,8 +32,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
 
 internal class GlassesCamera(
     private val activity: AppCompatActivity,
@@ -83,7 +88,7 @@ internal class GlassesCamera(
         withContext(Dispatchers.IO) {
             val bitmap = when (photo) {
                 is PhotoData.Bitmap -> photo.bitmap
-                is PhotoData.HEIC -> ImageDecoder.decodeBitmap(ImageDecoder.createSource(photo.data.duplicate()))
+                is PhotoData.HEIC -> decodeUprightPhoto(photo.data.duplicate())
             }
             try {
                 file.outputStream().use {
@@ -94,6 +99,41 @@ internal class GlassesCamera(
             } finally {
                 if (photo is PhotoData.HEIC) bitmap.recycle()
             }
+        }
+    }
+
+    private fun decodeUprightPhoto(buffer: ByteBuffer): Bitmap {
+        val bytes = ByteArray(buffer.remaining()).also(buffer::get)
+        val exif = try {
+            ExifInterface(ByteArrayInputStream(bytes))
+        } catch (_: IOException) {
+            null
+        }
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            ?: return ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes)))
+        val tag = exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_UNDEFINED)
+        val orientation = Matrix().apply {
+            when (tag) {
+                ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> setScale(-1f, 1f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> setRotate(180f)
+                ExifInterface.ORIENTATION_FLIP_VERTICAL -> setScale(1f, -1f)
+                ExifInterface.ORIENTATION_TRANSPOSE -> {
+                    setRotate(90f)
+                    preScale(-1f, 1f)
+                }
+                ExifInterface.ORIENTATION_ROTATE_90 -> setRotate(90f)
+                ExifInterface.ORIENTATION_TRANSVERSE -> {
+                    setRotate(270f)
+                    preScale(-1f, 1f)
+                }
+                ExifInterface.ORIENTATION_ROTATE_270 -> setRotate(270f)
+            }
+        }
+        if (orientation.isIdentity) return bitmap
+        return try {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, orientation, true)
+        } finally {
+            bitmap.recycle()
         }
     }
 

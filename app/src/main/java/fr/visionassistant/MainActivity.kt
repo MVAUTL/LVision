@@ -90,6 +90,7 @@ class MainActivity : AppCompatActivity() {
     private var captureCancelled = false
     private var speakingResult = false
     private var interruptionRetry: Job? = null
+    private var voiceRestart: Job? = null
     private var analysis: Job? = null
     private var reading: Reading? = null
     private var cameraReady = false
@@ -412,6 +413,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toggleVoiceCommand() {
+        voiceRestart?.cancel()
         stopInterruptionListening()
         if (listening) {
             finishVoiceCommand()
@@ -425,8 +427,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startVoiceCommand(followUp: Boolean = false) {
-        if (listening || takingPhoto || analysis != null || preparingCapture) return
+    private fun scheduleVoiceCommand(followUp: Boolean, retryOnBusy: Boolean = true) {
+        voiceRestart?.cancel()
+        voiceRestart = scope.launch {
+            // Let the previous speech or recognition session release its audio resources.
+            delay(550)
+            voiceRestart = null
+            if (foreground.value) startVoiceCommand(followUp, retryOnBusy)
+        }
+    }
+
+    private fun startVoiceCommand(followUp: Boolean = false, retryOnBusy: Boolean = true) {
+        if (!foreground.value || listening || takingPhoto || analysis != null || preparingCapture) return
         stopInterruptionListening()
         speech.stop()
         speakingResult = false
@@ -446,12 +458,17 @@ class MainActivity : AppCompatActivity() {
                 return@start
             }
             val continuation = VoiceCommand.followUpAfter(phrase)
-            if (continuation == "") startVoiceCommand(followUp = true)
+            if (continuation == "") scheduleVoiceCommand(followUp = true)
             else handleVoiceRequest(continuation ?: phrase, followUp || continuation != null)
         }, onError = { message ->
             finishVoiceCommand()
             explainVoiceStatus(message)
-        })
+        }, onMicrophoneBusy = if (retryOnBusy) {
+            {
+                finishVoiceCommand()
+                scheduleVoiceCommand(followUp, retryOnBusy = false)
+            }
+        } else null)
     }
 
     private fun handleVoiceRequest(request: String, followUp: Boolean) {
@@ -816,6 +833,15 @@ class MainActivity : AppCompatActivity() {
             setStatus(prepared.status + if (success) " Lecture terminée." else " Lecture impossible.",
                 showOnCamera = !success)
             updateButtons()
+            if (success && prepared.expectsReply && foreground.value && reading === prepared) {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    scheduleVoiceCommand(followUp = true)
+                } else {
+                    setStatus("Appuie sur le bouton micro pour répondre.")
+                }
+            }
         }
         if (!speakingResult) {
             setStatus(prepared.status + " Synthèse vocale française indisponible.")
@@ -825,21 +851,29 @@ class MainActivity : AppCompatActivity() {
         updateButtons()
     }
 
-    private fun listenForInterruption() {
+    private fun listenForInterruption(retriesLeft: Int = 2) {
         if (!speakingResult || !foreground.value || listening ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
         ) return
-        fun retry() {
+        fun retry(remaining: Int, delayMillis: Long) {
             interruptionRetry = scope.launch {
-                delay(300)
-                listenForInterruption()
+                delay(delayMillis)
+                listenForInterruption(remaining)
             }
         }
         voiceCommands.start(
-            onPhrase = { phrase -> if (phrase == null || !interruptResult(phrase)) retry() },
-            onError = { },
-            onSilence = ::retry,
-            onPartial = { if (VoiceCommand.from(it) == VoiceCommand.STOP) interruptResult(it) }
+            onPhrase = { phrase ->
+                if (phrase == null || !interruptResult(phrase)) retry(2, 650)
+            },
+            onError = { if (speakingResult) setStatus("Utilise le bouton micro pour interrompre.") },
+            onSilence = { retry(2, 650) },
+            onPartial = { phrase ->
+                val command = VoiceCommand.from(phrase)
+                if (command == VoiceCommand.STOP || command == VoiceCommand.FOLLOW_UP) interruptResult(phrase)
+            },
+            onMicrophoneBusy = if (retriesLeft > 0) {
+                { retry(retriesLeft - 1, 850) }
+            } else null
         )
     }
 
@@ -853,7 +887,7 @@ class MainActivity : AppCompatActivity() {
         stopInterruptionListening()
         speech.stop()
         speakingResult = false
-        if (followUp.isEmpty()) startVoiceCommand(followUp = true)
+        if (followUp.isEmpty()) scheduleVoiceCommand(followUp = true)
         else handleVoiceRequest(followUp, followUp = true)
         updateButtons()
         return true
@@ -870,6 +904,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun stopReading() {
         val cancelled = hasPendingAction()
+        voiceRestart?.cancel()
         if (takingPhoto) captureCancelled = true
         finishVoiceCommand()
         stopInterruptionListening()
@@ -920,6 +955,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        voiceRestart?.cancel()
         volumeUpPressed = false
         if (listening) {
             finishVoiceCommand()

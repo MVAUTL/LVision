@@ -8,7 +8,8 @@ import java.io.File
 internal data class Reading(
     val displayedText: String,
     val spokenText: String,
-    val status: String
+    val status: String,
+    val expectsReply: Boolean = false
 )
 
 internal class ReadingCoordinator(private val ocr: OcrManager) {
@@ -108,5 +109,5 @@ internal fun FollowUpAnswer.toReading(): Reading {
         else -> "Réponse ChatGPT."
     }
     val display = if (sources.isEmpty()) text else text + "\n\nSources Web\n" + sources.joinToString("\n")
-    return Reading(display, text, label)
+    return Reading(display, text, label, expectsReply)
 }
