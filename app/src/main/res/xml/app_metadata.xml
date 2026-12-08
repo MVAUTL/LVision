@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AppFunctionAppMetadata
+    xmlns:appfn="http://schemas.android.com/apk/androidx.appfunctions"
+    appfn:instructions="LVision aide les personnes malvoyantes à lire le texte devant leur caméra. La lecture intelligente se déroule dans LVision, où la personne sélectionne Lire avec ChatGPT pour prendre et envoyer une photo, puis entend le résultat." />

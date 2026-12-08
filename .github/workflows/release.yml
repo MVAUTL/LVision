@@ -1,0 +1,42 @@
+name: Versions LVision
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Installer le SDK Android
+        run: sdkmanager "platforms;android-37"
+      - name: Compiler et tester
+        run: bash ./gradlew :app:assembleDebug :app:testDebugUnitTest
+
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publier la version des sources
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version="v2.0.${GITHUB_RUN_NUMBER}"
+          if gh release view "$version" >/dev/null 2>&1; then
+            exit 0
+          fi
+          gh release create "$version" --target "$GITHUB_SHA" --generate-notes --title "LVision $version"
