@@ -1,0 +1,3 @@
+<resources>
+    <string name="gemini_mic_description">Ce service détecte les doubles appuis sur Volume + pour activer le micro dans la fenêtre Gemini lancée depuis IVision. Un nouveau double appui relance le micro dans la même fenêtre. Il ne conserve ni ne transmet le contenu de l’écran.</string>
+</resources>
