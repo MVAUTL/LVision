@@ -73,7 +73,7 @@ class MainActivity:Activity() {
                 body.setPadding(dp(21)+i.left,i.top+dp(12),dp(21)+i.right,i.bottom+dp(26));w
             }
         })
-        label("IVision   /   V3",29,gold)
+        label("IVision   /   V4",29,gold)
         glasses=label("Recherche de Visor…",17,"#90E8D5")
         state=label("Prêt à démarrer",22).apply { accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE }
         button("Conversation intelligente",gold,"#162135") { toggle() }
@@ -120,8 +120,8 @@ class MainActivity:Activity() {
                 val call=RingReceiver.direct ?: Alerts.ring
                 if(call==null) announced=null
                 if(!voice.ready || !foreground) continue
-                if(call!=null && prefs.getBoolean("calls",false)) {
-                    if(announced!=call && connected && worn==true && (glassesAudio() || AudioRouter.isRouted)) {
+                if(call!=null && prefs.getBoolean("calls",true)) {
+                    if(announced!=call && !RingReceiver.announced && connected && worn==true && (glassesAudio() || AudioRouter.isRouted)) {
                         announced=call
                         handleCall(call)
                     }
@@ -166,21 +166,22 @@ class MainActivity:Activity() {
     private fun handleCall(call:Alerts.Ring) {
         runMode("Appel") {
             delay(300)
+            if(RingReceiver.announced) {stopMode("Appel déjà annoncé");return@runMode}
             val direct=call===RingReceiver.direct
             val notification=if(direct) Alerts.ring else call
             fun current()=foreground && (if(direct) RingReceiver.direct===call && phoneRinging() else Alerts.ring==call) && connected && worn==true &&
-                prefs.getBoolean("calls",false) && glassesAudio()
+                prefs.getBoolean("calls",true) && glassesAudio()
             if(!current() || !voice.configure("fr-FR",false,media=true)) {
                 stopMode("Appel entrant");return@runMode
             }
             val canAnswer=direct && checkSelfPermission(ANSWER_PHONE_CALLS)==0
-            val listen=(canAnswer || notification?.yes!=null) && checkSelfPermission(RECORD_AUDIO)==0 &&
+            val listen=prefs.getBoolean("voiceAnswer",false) && (canAnswer || notification?.yes!=null) && checkSelfPermission(RECORD_AUDIO)==0 &&
                 android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this@MainActivity)
             state.text="Appel entrant"
-            RingReceiver.announced=true
+            if(RingReceiver.direct!=null) RingReceiver.announced=true
             callStatus(if(listen) "Annonce vocale en cours" else "Décrochage indisponible · vérifier autorisations et voix locale")
             voice.speak((notification?.caller?.takeIf {it.isNotBlank()}?.let {"Appel de $it"} ?: "Appel entrant")+
-                if(listen) ". Veux-tu répondre ?" else ". Utilise le bouton des lunettes.")
+                if(listen) ". Veux-tu répondre ?" else ".")
             delay(500)
             while(voice.isSpeaking && current()) delay(100)
             if(!listen || !current()) {stopMode("Appel entrant");return@runMode}
@@ -257,13 +258,13 @@ class MainActivity:Activity() {
             stopMode()
         }
     }
-    override fun onStart() {super.onStart();foreground=true;ButtonReceiver.visible=true;getSystemService(android.app.NotificationManager::class.java).cancel(1818);bind();watchBoby();watchAlerts()}
+    override fun onStart() {super.onStart();foreground=true;ButtonReceiver.visible=true;Alerts.pauseBackground();getSystemService(android.app.NotificationManager::class.java).cancel(1818);bind();watchBoby();watchAlerts()}
     override fun onStop() {
         cancelVolumeTap()
         inboxJob?.cancel();inboxJob=null;inbox.clear()
         foreground=false;stopMode();watch?.cancel();watch=null;visor?.close();visor=null;connected=false
-        alertJob?.cancel();Alerts.reset();announced=null
-        ButtonReceiver.visible=false
+        alertJob?.cancel();announced=null
+        ButtonReceiver.visible=false;Alerts.resumeBackground()
         super.onStop()
     }
     override fun onDestroy() {ui.cancel();voice.shutdown();super.onDestroy()}
@@ -499,7 +500,7 @@ class MainActivity:Activity() {
     }
     private fun enableCalls() {
         if(permitted(57,READ_PHONE_STATE,ANSWER_PHONE_CALLS,RECORD_AUDIO)) {
-            prefs.edit().putBoolean("calls",true).apply()
+            prefs.edit().putBoolean("calls",true).putBoolean("voiceAnswer",true).apply()
             state.text="Appels vocaux activés · garde IVision ouverte"
         }
     }
@@ -517,6 +518,9 @@ class MainActivity:Activity() {
             })
         }
         check("Lecture intelligente des notifications importantes dans les lunettes","important",true)
+        check("Annoncer les notifications même écran verrouillé, lunettes portées","backgroundAlerts",true)
+        check("Annoncer les appels entrants dans les lunettes","calls",true)
+        check("Écouter oui ou non pour répondre quand IVision est ouverte","voiceAnswer",prefs.getBoolean("calls",false))
         panel.addView(Button(this).apply {
             text=if(Alerts.ready) "Accès notifications actif · gérer" else "Autoriser l’accès aux notifications"
             isAllCaps=false
@@ -563,7 +567,7 @@ class MainActivity:Activity() {
             setOnClickListener { settingsDialog.dismiss();enableCalls() }
         })
 
-        check("Annoncer les appels et écouter oui ou non (micro local)","calls",false)
+
         check("Ouvrir IVision à la connexion du bouton BT1818","auto1818",true)
         check("Volume + pour démarrer ou arrêter la conversation","volume",true)
         check("Double appui sur Volume + pour ouvrir l’assistant vocal du Pixel","doubleAssist",true)

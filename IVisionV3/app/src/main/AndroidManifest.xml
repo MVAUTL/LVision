@@ -17,7 +17,7 @@
         <intent><action android:name="android.speech.RecognitionService"/></intent>
         <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
     </queries>
-    <application android:label="IVision V3" android:allowBackup="false" android:icon="@drawable/glasses" android:theme="@android:style/Theme.Material.NoActionBar">
+    <application android:label="IVision V4" android:allowBackup="false" android:icon="@drawable/glasses" android:theme="@android:style/Theme.Material.NoActionBar">
         <service android:name=".GeminiMicService" android:label="IVision · Micro Gemini"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true">
             <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>

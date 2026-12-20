@@ -23,7 +23,7 @@ android {
         applicationId = "fr.ivision.v3"
         minSdk = 33
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 40001
+        versionName = "4.0.0-beta.1"
     }
 }

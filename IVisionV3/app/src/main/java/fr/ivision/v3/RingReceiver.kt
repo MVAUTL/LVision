@@ -28,7 +28,7 @@ class RingReceiver : BroadcastReceiver() {
         if (intent.getStringExtra(TelephonyManager.EXTRA_STATE) != TelephonyManager.EXTRA_STATE_RINGING) {
             direct = null; ringing = false; announced = false; job?.cancel(); return
         }
-        if (ringing || !prefs.getBoolean("calls",false)) return
+        if (ringing || !prefs.getBoolean("calls",true)) return
         ringing = true
         val audioManager = context.getSystemService(AudioManager::class.java)
         if (audioManager.ringerMode == AudioManager.RINGER_MODE_NORMAL &&
@@ -56,7 +56,8 @@ class RingReceiver : BroadcastReceiver() {
                 if (withTimeoutOrNull(3000) {ready.await()} != true || !speaker.configure("fr-FR",false,media=true)) {
                     status("Voix indisponible"); return@launch
                 }
-                if (announced || !routed(app) || !prefs.getBoolean("calls",false)) return@launch
+                if (announced || !routed(app) || !prefs.getBoolean("calls",true)) return@launch
+                announced = true
                 speaker.speak("Appel entrant.")
                 status("Annonce simple demandée dans les lunettes")
                 delay(400)
